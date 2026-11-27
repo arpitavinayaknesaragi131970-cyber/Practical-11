@@ -1,0 +1,1313 @@
+SmartCampusPortal/App_Start/RouteConfig.cs
+
+using System.Web.Mvc;
+using System.Web.Routing;
+
+namespace SmartCampusPortal
+{
+    public class RouteConfig
+    {
+        public static void RegisterRoutes(RouteCollection routes)
+        {
+            routes.IgnoreRoute("{resource}.axd/{*pathInfo}");
+
+            routes.MapRoute(
+                name: "Default",
+                url: "{controller}/{action}/{id}",
+                defaults: new
+                {
+                    controller = "ServiceRequest",
+                    action = "Index",
+                    id = UrlParameter.Optional
+                }
+            );
+        }
+    }
+}
+
+
+SmartCampusPortal/App_Start/WebApiConfig.cs
+
+using System.Web.Http;
+using Newtonsoft.Json.Serialization;
+
+namespace SmartCampusPortal
+{
+    public static class WebApiConfig
+    {
+        public static void Register(HttpConfiguration config)
+        {
+            config.MapHttpAttributeRoutes();
+
+            config.Routes.MapHttpRoute(
+                name: "DefaultApi",
+                routeTemplate: "api/{controller}/{id}",
+                defaults: new { id = RouteParameter.Optional }
+            );
+
+            config.Formatters.Remove(config.Formatters.XmlFormatter);
+            config.Formatters.JsonFormatter.SerializerSettings.ContractResolver =
+                new CamelCasePropertyNamesContractResolver();
+        }
+    }
+}
+
+
+SmartCampusPortal/Controllers/ServiceRequestController.cs
+
+using SmartCampusPortal.DAL;
+using SmartCampusPortal.Models;
+using System.Net;
+using System.Web.Mvc;
+
+namespace SmartCampusPortal.Controllers
+{
+    public class ServiceRequestController : Controller
+    {
+        private readonly ServiceRequestDAL dal = new ServiceRequestDAL();
+
+        public ActionResult Index(ServiceRequestFilter filter)
+        {
+            if (filter == null)
+                filter = new ServiceRequestFilter();
+
+            ServiceRequestIndexViewModel vm =
+                new ServiceRequestIndexViewModel
+                {
+                    Filter = filter,
+                    Requests = dal.GetAll(filter),
+                    Summary = dal.GetSummary()
+                };
+
+            return View(vm);
+        }
+
+        public ActionResult Details(int id)
+        {
+            ServiceRequest request = dal.GetById(id);
+
+            if (request == null)
+                return HttpNotFound();
+
+            return View(request);
+        }
+
+        public ActionResult Create()
+        {
+            return View(new ServiceRequest { Priority = "Medium" });
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public ActionResult Create(
+            [Bind(Exclude = "RequestId,Status,RequestDate")]
+            ServiceRequest request)
+        {
+            if (ModelState.IsValid)
+            {
+                dal.Insert(request);
+                TempData["Message"] =
+                    "Service request created successfully.";
+
+                return RedirectToAction("Index");
+            }
+
+            return View(request);
+        }
+
+        public ActionResult Edit(int id)
+        {
+            ServiceRequest request = dal.GetById(id);
+
+            if (request == null)
+                return HttpNotFound();
+
+            return View(request);
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public ActionResult Edit(
+            [Bind(Include =
+            "RequestId,StudentName,Department,ServiceType,Description,Priority")]
+            ServiceRequest request)
+        {
+            if (ModelState.IsValid)
+            {
+                if (!dal.Update(request))
+                    return HttpNotFound();
+
+                TempData["Message"] =
+                    "Service request updated successfully.";
+
+                return RedirectToAction("Index");
+            }
+
+            return View(request);
+        }
+
+        public ActionResult UpdateStatus(int id)
+        {
+            ServiceRequest request = dal.GetById(id);
+
+            if (request == null)
+                return HttpNotFound();
+
+            return View(request);
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public ActionResult UpdateStatus(int id, string status)
+        {
+            string valid = Lookups.Match(Lookups.Statuses, status);
+
+            if (valid == null)
+            {
+                return new HttpStatusCodeResult(
+                    HttpStatusCode.BadRequest,
+                    "Invalid status value.");
+            }
+
+            if (!dal.UpdateStatus(id, valid))
+                return HttpNotFound();
+
+            TempData["Message"] = "Status updated successfully.";
+
+            return RedirectToAction("Index");
+        }
+
+        public ActionResult Delete(int id)
+        {
+            ServiceRequest request = dal.GetById(id);
+
+            if (request == null)
+                return HttpNotFound();
+
+            return View(request);
+        }
+
+        [HttpPost]
+        [ActionName("Delete")]
+        [ValidateAntiForgeryToken]
+        public ActionResult DeleteConfirmed(int id)
+        {
+            if (!dal.Delete(id))
+                return HttpNotFound();
+
+            TempData["Message"] = "Service request deleted.";
+
+            return RedirectToAction("Index");
+        }
+    }
+}
+
+
+SmartCampusPortal/Controllers/ServiceApiController.cs
+
+using SmartCampusPortal.DAL;
+using SmartCampusPortal.Models;
+using System.Web.Http;
+
+namespace SmartCampusPortal.Controllers
+{
+    [RoutePrefix("api/ServiceApi")]
+    public class ServiceApiController : ApiController
+    {
+        private readonly ServiceRequestDAL dal = new ServiceRequestDAL();
+
+        [HttpGet]
+        [Route("")]
+        public IHttpActionResult GetRequests(
+            [FromUri] ServiceRequestFilter filter)
+        {
+            return Ok(dal.GetAll(filter));
+        }
+
+        [HttpGet]
+        [Route("{id:int}", Name = "GetServiceRequestById")]
+        public IHttpActionResult GetRequest(int id)
+        {
+            ServiceRequest request = dal.GetById(id);
+
+            if (request == null)
+                return NotFound();
+
+            return Ok(request);
+        }
+
+        [HttpGet]
+        [Route("Summary")]
+        public IHttpActionResult GetSummary()
+        {
+            return Ok(dal.GetSummary());
+        }
+
+        [HttpPost]
+        [Route("")]
+        public IHttpActionResult CreateRequest(ServiceRequest request)
+        {
+            if (request == null)
+                return BadRequest("Request body is missing.");
+
+            if (!ModelState.IsValid)
+                return BadRequest(ModelState);
+
+            request.ServiceType =
+                Lookups.Match(Lookups.ServiceTypes, request.ServiceType);
+
+            request.Priority = request.Priority == null
+                ? "Medium"
+                : Lookups.Match(Lookups.Priorities, request.Priority);
+
+            if (request.ServiceType == null)
+                return BadRequest("Invalid ServiceType.");
+
+            if (request.Priority == null)
+                return BadRequest("Invalid Priority.");
+
+            int newId = dal.Insert(request);
+
+            return CreatedAtRoute(
+                "GetServiceRequestById",
+                new { id = newId },
+                dal.GetById(newId)
+            );
+        }
+
+        [HttpPut]
+        [Route("{id:int}")]
+        public IHttpActionResult UpdateRequest(
+            int id, ServiceRequest request)
+        {
+            if (request == null)
+                return BadRequest("Request body is missing.");
+
+            if (!ModelState.IsValid)
+                return BadRequest(ModelState);
+
+            request.RequestId = id;
+
+            request.ServiceType =
+                Lookups.Match(Lookups.ServiceTypes, request.ServiceType);
+
+            request.Priority =
+                Lookups.Match(Lookups.Priorities, request.Priority);
+
+            if (request.ServiceType == null || request.Priority == null)
+                return BadRequest("Invalid ServiceType or Priority.");
+
+            if (!dal.Update(request))
+                return NotFound();
+
+            return Ok(dal.GetById(id));
+        }
+
+        [HttpPut]
+        [Route("UpdateStatus/{id:int}")]
+        public IHttpActionResult UpdateStatus(
+            int id, [FromBody] string status)
+        {
+            string valid = Lookups.Match(Lookups.Statuses, status);
+
+            if (valid == null)
+                return BadRequest("Invalid status.");
+
+            if (!dal.UpdateStatus(id, valid))
+                return NotFound();
+
+            return Ok("Status updated successfully.");
+        }
+
+        [HttpDelete]
+        [Route("{id:int}")]
+        public IHttpActionResult DeleteRequest(int id)
+        {
+            if (!dal.Delete(id))
+                return NotFound();
+
+            return Ok("Service request deleted successfully.");
+        }
+    }
+}
+
+
+SmartCampusPortal/Models/ServiceRequest.cs
+
+using System;
+using System.ComponentModel.DataAnnotations;
+
+namespace SmartCampusPortal.Models
+{
+    public class ServiceRequest
+    {
+        public int RequestId { get; set; }
+
+        [Required(ErrorMessage = "Student name is required.")]
+        [StringLength(100)]
+        [Display(Name = "Student Name")]
+        public string StudentName { get; set; }
+
+        [Required(ErrorMessage = "Department is required.")]
+        [StringLength(100)]
+        public string Department { get; set; }
+
+        [Required(ErrorMessage = "Service type is required.")]
+        [StringLength(50)]
+        [Display(Name = "Service Type")]
+        public string ServiceType { get; set; }
+
+        [Required(ErrorMessage = "Description is required.")]
+        [StringLength(500, MinimumLength = 5)]
+        public string Description { get; set; }
+
+        [StringLength(20)]
+        public string Priority { get; set; }
+
+        [StringLength(20)]
+        public string Status { get; set; }
+
+        [Display(Name = "Request Date")]
+        public DateTime RequestDate { get; set; }
+    }
+}
+
+
+SmartCampusPortal/Models/Lookups.cs
+
+namespace SmartCampusPortal.Models
+{
+    public static class Lookups
+    {
+        public static readonly string[] ServiceTypes =
+        {
+            "IT Support",
+            "Library",
+            "Maintenance",
+            "Transport"
+        };
+
+        public static readonly string[] Priorities =
+        {
+            "Low",
+            "Medium",
+            "High"
+        };
+
+        public static readonly string[] Statuses =
+        {
+            "Pending",
+            "In Progress",
+            "Completed"
+        };
+
+        public static string Match(string[] list, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            foreach (string item in list)
+            {
+                if (string.Equals(
+                    item,
+                    value.Trim(),
+                    System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return item;
+                }
+            }
+
+            return null;
+        }
+    }
+}
+
+
+SmartCampusPortal/Models/ServiceRequestFilter.cs
+
+namespace SmartCampusPortal.Models
+{
+    public class ServiceRequestFilter
+    {
+        public string Search { get; set; }
+        public string ServiceType { get; set; }
+        public string Priority { get; set; }
+        public string Status { get; set; }
+    }
+}
+
+
+SmartCampusPortal/Models/DashboardSummary.cs
+
+namespace SmartCampusPortal.Models
+{
+    public class DashboardSummary
+    {
+        public int Total { get; set; }
+        public int Pending { get; set; }
+        public int InProgress { get; set; }
+        public int Completed { get; set; }
+        public int HighPriorityOpen { get; set; }
+    }
+}
+
+
+SmartCampusPortal/Models/ServiceRequestIndexViewModel.cs
+
+using System.Collections.Generic;
+
+namespace SmartCampusPortal.Models
+{
+    public class ServiceRequestIndexViewModel
+    {
+        public ServiceRequestFilter Filter { get; set; }
+        public List<ServiceRequest> Requests { get; set; }
+        public DashboardSummary Summary { get; set; }
+    }
+}
+
+
+SmartCampusPortal/DAL/ServiceRequestDAL.cs
+
+using SmartCampusPortal.Models;
+using System;
+using System.Collections.Generic;
+using System.Configuration;
+using System.Data;
+using System.Data.SqlClient;
+using System.Text;
+
+namespace SmartCampusPortal.DAL
+{
+    public class ServiceRequestDAL
+    {
+        private readonly string cs =
+            ConfigurationManager.ConnectionStrings[
+                "CampusConnection"].ConnectionString;
+
+        private const string SelectColumns =
+            "SELECT RequestId, StudentName, Department, ServiceType, " +
+            "Description, Priority, Status, RequestDate FROM ServiceRequests";
+
+        public List<ServiceRequest> GetAll(ServiceRequestFilter filter)
+        {
+            List<ServiceRequest> list = new List<ServiceRequest>();
+
+            StringBuilder sql =
+                new StringBuilder(SelectColumns + " WHERE 1 = 1");
+
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand())
+            {
+                cmd.Connection = con;
+
+                if (filter != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(filter.Search))
+                    {
+                        string term = filter.Search.Trim();
+
+                        if (term.Length > 100)
+                            term = term.Substring(0, 100);
+
+                        sql.Append(
+                            " AND (StudentName LIKE @Search " +
+                            "OR Department LIKE @Search " +
+                            "OR Description LIKE @Search)");
+
+                        cmd.Parameters.Add(
+                            "@Search", SqlDbType.NVarChar, 120).Value =
+                            "%" + term + "%";
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(filter.ServiceType))
+                    {
+                        sql.Append(" AND ServiceType = @ServiceType");
+
+                        cmd.Parameters.Add(
+                            "@ServiceType", SqlDbType.NVarChar, 50).Value =
+                            filter.ServiceType;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(filter.Priority))
+                    {
+                        sql.Append(" AND Priority = @Priority");
+
+                        cmd.Parameters.Add(
+                            "@Priority", SqlDbType.NVarChar, 20).Value =
+                            filter.Priority;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(filter.Status))
+                    {
+                        sql.Append(" AND Status = @Status");
+
+                        cmd.Parameters.Add(
+                            "@Status", SqlDbType.NVarChar, 20).Value =
+                            filter.Status;
+                    }
+                }
+
+                sql.Append(" ORDER BY RequestDate DESC, RequestId DESC");
+                cmd.CommandText = sql.ToString();
+
+                con.Open();
+
+                using (SqlDataReader dr = cmd.ExecuteReader())
+                {
+                    while (dr.Read())
+                        list.Add(Map(dr));
+                }
+            }
+
+            return list;
+        }
+
+        public List<ServiceRequest> GetAll()
+        {
+            return GetAll(null);
+        }
+
+        public ServiceRequest GetById(int id)
+        {
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(
+                SelectColumns + " WHERE RequestId = @RequestId", con))
+            {
+                cmd.Parameters.Add("@RequestId", SqlDbType.Int).Value = id;
+
+                con.Open();
+
+                using (SqlDataReader dr = cmd.ExecuteReader())
+                {
+                    return dr.Read() ? Map(dr) : null;
+                }
+            }
+        }
+
+        public DashboardSummary GetSummary()
+        {
+            const string query = @"
+                SELECT
+                    COUNT(*) AS Total,
+                    ISNULL(SUM(CASE WHEN Status = 'Pending'
+                        THEN 1 ELSE 0 END), 0) AS Pending,
+                    ISNULL(SUM(CASE WHEN Status = 'In Progress'
+                        THEN 1 ELSE 0 END), 0) AS InProgress,
+                    ISNULL(SUM(CASE WHEN Status = 'Completed'
+                        THEN 1 ELSE 0 END), 0) AS Completed,
+                    ISNULL(SUM(CASE WHEN Priority = 'High'
+                        AND Status <> 'Completed'
+                        THEN 1 ELSE 0 END), 0) AS HighPriorityOpen
+                FROM ServiceRequests";
+
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(query, con))
+            {
+                con.Open();
+
+                using (SqlDataReader dr = cmd.ExecuteReader())
+                {
+                    DashboardSummary summary = new DashboardSummary();
+
+                    if (dr.Read())
+                    {
+                        summary.Total = Convert.ToInt32(dr["Total"]);
+                        summary.Pending = Convert.ToInt32(dr["Pending"]);
+                        summary.InProgress = Convert.ToInt32(dr["InProgress"]);
+                        summary.Completed = Convert.ToInt32(dr["Completed"]);
+                        summary.HighPriorityOpen =
+                            Convert.ToInt32(dr["HighPriorityOpen"]);
+                    }
+
+                    return summary;
+                }
+            }
+        }
+
+        public int Insert(ServiceRequest request)
+        {
+            const string query = @"
+                INSERT INTO ServiceRequests
+                    (StudentName, Department, ServiceType,
+                     Description, Priority, Status)
+                VALUES
+                    (@StudentName, @Department, @ServiceType,
+                     @Description, @Priority, @Status);
+
+                SELECT CAST(SCOPE_IDENTITY() AS INT);";
+
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(query, con))
+            {
+                AddEditableParameters(cmd, request);
+
+                cmd.Parameters.Add(
+                    "@Status", SqlDbType.NVarChar, 20).Value = "Pending";
+
+                con.Open();
+
+                return Convert.ToInt32(cmd.ExecuteScalar());
+            }
+        }
+
+        public bool Update(ServiceRequest request)
+        {
+            const string query = @"
+                UPDATE ServiceRequests
+                SET StudentName = @StudentName,
+                    Department = @Department,
+                    ServiceType = @ServiceType,
+                    Description = @Description,
+                    Priority = @Priority
+                WHERE RequestId = @RequestId";
+
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(query, con))
+            {
+                AddEditableParameters(cmd, request);
+
+                cmd.Parameters.Add(
+                    "@RequestId", SqlDbType.Int).Value =
+                    request.RequestId;
+
+                con.Open();
+
+                return cmd.ExecuteNonQuery() > 0;
+            }
+        }
+
+        public bool UpdateStatus(int id, string status)
+        {
+            const string query = @"
+                UPDATE ServiceRequests
+                SET Status = @Status
+                WHERE RequestId = @RequestId";
+
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(query, con))
+            {
+                cmd.Parameters.Add(
+                    "@Status", SqlDbType.NVarChar, 20).Value = status;
+
+                cmd.Parameters.Add(
+                    "@RequestId", SqlDbType.Int).Value = id;
+
+                con.Open();
+
+                return cmd.ExecuteNonQuery() > 0;
+            }
+        }
+
+        public bool Delete(int id)
+        {
+            using (SqlConnection con = new SqlConnection(cs))
+            using (SqlCommand cmd = new SqlCommand(
+                "DELETE FROM ServiceRequests WHERE RequestId = @RequestId",
+                con))
+            {
+                cmd.Parameters.Add(
+                    "@RequestId", SqlDbType.Int).Value = id;
+
+                con.Open();
+
+                return cmd.ExecuteNonQuery() > 0;
+            }
+        }
+
+        private static void AddEditableParameters(
+            SqlCommand cmd, ServiceRequest request)
+        {
+            cmd.Parameters.Add(
+                "@StudentName", SqlDbType.NVarChar, 100).Value =
+                request.StudentName;
+
+            cmd.Parameters.Add(
+                "@Department", SqlDbType.NVarChar, 100).Value =
+                request.Department;
+
+            cmd.Parameters.Add(
+                "@ServiceType", SqlDbType.NVarChar, 50).Value =
+                request.ServiceType;
+
+            cmd.Parameters.Add(
+                "@Description", SqlDbType.NVarChar, 500).Value =
+                request.Description;
+
+            cmd.Parameters.Add(
+                "@Priority", SqlDbType.NVarChar, 20).Value =
+                string.IsNullOrWhiteSpace(request.Priority)
+                    ? "Medium"
+                    : request.Priority;
+        }
+
+        private static ServiceRequest Map(SqlDataReader dr)
+        {
+            return new ServiceRequest
+            {
+                RequestId = Convert.ToInt32(dr["RequestId"]),
+                StudentName = dr["StudentName"].ToString(),
+                Department = dr["Department"].ToString(),
+                ServiceType = dr["ServiceType"].ToString(),
+                Description = dr["Description"].ToString(),
+                Priority = dr["Priority"].ToString(),
+                Status = dr["Status"].ToString(),
+                RequestDate = Convert.ToDateTime(dr["RequestDate"])
+            };
+        }
+    }
+}
+
+
+SmartCampusPortal/Views/ServiceRequest/_RequestForm.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+@using SmartCampusPortal.Models
+
+@Html.ValidationSummary(true)
+
+<label>Student Name</label>
+@Html.TextBoxFor(m => m.StudentName)
+@Html.ValidationMessageFor(m => m.StudentName)
+
+<label>Department</label>
+@Html.TextBoxFor(m => m.Department)
+@Html.ValidationMessageFor(m => m.Department)
+
+<label>Service Type</label>
+@Html.DropDownListFor(m => m.ServiceType,
+    new SelectList(Lookups.ServiceTypes))
+@Html.ValidationMessageFor(m => m.ServiceType)
+
+<label>Description</label>
+@Html.TextAreaFor(m => m.Description)
+@Html.ValidationMessageFor(m => m.Description)
+
+<label>Priority</label>
+@Html.DropDownListFor(m => m.Priority,
+    new SelectList(Lookups.Priorities))
+@Html.ValidationMessageFor(m => m.Priority)
+
+
+SmartCampusPortal/Views/ServiceRequest/Create.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+
+@{
+    ViewBag.Title = "Create Request";
+}
+
+<h2>Create Campus Service Request</h2>
+
+@using (Html.BeginForm())
+{
+    @Html.AntiForgeryToken()
+    @Html.Partial("_RequestForm", Model)
+
+    <br />
+    <input type="submit" value="Submit Request" class="btn" />
+
+    @Html.ActionLink("Back to List", "Index", null,
+        new { @class = "btn btn-light" })
+}
+
+
+SmartCampusPortal/Views/ServiceRequest/Edit.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+
+@{
+    ViewBag.Title = "Edit Request";
+}
+
+<h2>Edit Service Request #@Model.RequestId</h2>
+
+@using (Html.BeginForm())
+{
+    @Html.AntiForgeryToken()
+    @Html.HiddenFor(m => m.RequestId)
+    @Html.Partial("_RequestForm", Model)
+
+    <br />
+    <input type="submit" value="Save Changes" class="btn" />
+
+    @Html.ActionLink("Back to List", "Index", null,
+        new { @class = "btn btn-light" })
+}
+
+
+SmartCampusPortal/Views/ServiceRequest/Details.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+
+@{
+    ViewBag.Title = "Request Details";
+}
+
+<h2>Service Request #@Model.RequestId</h2>
+
+<div class="panel">
+    <dl class="details">
+        <dt>Student Name</dt>
+        <dd>@Model.StudentName</dd>
+
+        <dt>Department</dt>
+        <dd>@Model.Department</dd>
+
+        <dt>Service Type</dt>
+        <dd>@Model.ServiceType</dd>
+
+        <dt>Description</dt>
+        <dd>@Model.Description</dd>
+
+        <dt>Priority</dt>
+        <dd>@Model.Priority</dd>
+
+        <dt>Status</dt>
+        <dd>@Model.Status</dd>
+
+        <dt>Request Date</dt>
+        <dd>@Model.RequestDate.ToString("dd MMM yyyy HH:mm")</dd>
+    </dl>
+</div>
+
+@Html.ActionLink("Edit", "Edit",
+    new { id = Model.RequestId }, new { @class = "btn" })
+
+@Html.ActionLink("Update Status", "UpdateStatus",
+    new { id = Model.RequestId }, new { @class = "btn" })
+
+@Html.ActionLink("Delete", "Delete",
+    new { id = Model.RequestId }, new { @class = "btn btn-danger" })
+
+@Html.ActionLink("Back to List", "Index",
+    null, new { @class = "btn btn-light" })
+
+
+SmartCampusPortal/Views/ServiceRequest/Delete.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+
+@{
+    ViewBag.Title = "Delete Request";
+}
+
+<h2>Delete Service Request #@Model.RequestId</h2>
+
+<div class="alert alert-error">
+    Are you sure you want to delete this request?
+</div>
+
+<div class="panel">
+    <dl class="details">
+        <dt>Student Name</dt>
+        <dd>@Model.StudentName</dd>
+
+        <dt>Department</dt>
+        <dd>@Model.Department</dd>
+
+        <dt>Service Type</dt>
+        <dd>@Model.ServiceType</dd>
+
+        <dt>Description</dt>
+        <dd>@Model.Description</dd>
+
+        <dt>Priority</dt>
+        <dd>@Model.Priority</dd>
+
+        <dt>Status</dt>
+        <dd>@Model.Status</dd>
+    </dl>
+</div>
+
+@using (Html.BeginForm())
+{
+    @Html.AntiForgeryToken()
+
+    <input type="submit" value="Yes, Delete"
+           class="btn btn-danger" />
+
+    @Html.ActionLink("Cancel", "Index", null,
+        new { @class = "btn btn-light" })
+}
+
+
+SmartCampusPortal/Views/ServiceRequest/UpdateStatus.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequest
+@using SmartCampusPortal.Models
+
+@{
+    ViewBag.Title = "Update Status";
+}
+
+<h2>Update Request Status</h2>
+
+<p>
+    Request #@Model.RequestId -
+    @Model.StudentName -
+    @Model.ServiceType
+</p>
+
+@using (Html.BeginForm())
+{
+    @Html.AntiForgeryToken()
+
+    <input type="hidden" name="id" value="@Model.RequestId" />
+
+    <label for="status">Status</label>
+
+    @Html.DropDownList("status",
+        new SelectList(Lookups.Statuses, Model.Status))
+
+    <br /><br />
+
+    <input type="submit" value="Update Status" class="btn" />
+
+    @Html.ActionLink("Cancel", "Index", null,
+        new { @class = "btn btn-light" })
+}
+
+
+SmartCampusPortal/Views/ServiceRequest/Index.cshtml
+
+@model SmartCampusPortal.Models.ServiceRequestIndexViewModel
+@using SmartCampusPortal.Models
+
+@{
+    ViewBag.Title = "All Requests";
+}
+
+<h2>Smart Campus Service Requests</h2>
+
+<div class="cards">
+    <div class="card">
+        <div>Total Requests</div>
+        <div class="num">@Model.Summary.Total</div>
+    </div>
+
+    <div class="card">
+        <div>Pending</div>
+        <div class="num">@Model.Summary.Pending</div>
+    </div>
+
+    <div class="card">
+        <div>In Progress</div>
+        <div class="num">@Model.Summary.InProgress</div>
+    </div>
+
+    <div class="card">
+        <div>Completed</div>
+        <div class="num">@Model.Summary.Completed</div>
+    </div>
+
+    <div class="card">
+        <div>High Priority Open</div>
+        <div class="num">@Model.Summary.HighPriorityOpen</div>
+    </div>
+</div>
+
+<div class="panel">
+    @using (Html.BeginForm("Index", "ServiceRequest",
+        FormMethod.Get, new { @class = "filters" }))
+    {
+        <div>
+            <label>Search</label>
+            @Html.TextBox("Search", Model.Filter.Search,
+                new { placeholder = "Name, department or description" })
+        </div>
+
+        <div>
+            <label>Service Type</label>
+            @Html.DropDownList("ServiceType",
+                new SelectList(Lookups.ServiceTypes,
+                    Model.Filter.ServiceType), "All")
+        </div>
+
+        <div>
+            <label>Priority</label>
+            @Html.DropDownList("Priority",
+                new SelectList(Lookups.Priorities,
+                    Model.Filter.Priority), "All")
+        </div>
+
+        <div>
+            <label>Status</label>
+            @Html.DropDownList("Status",
+                new SelectList(Lookups.Statuses,
+                    Model.Filter.Status), "All")
+        </div>
+
+        <div>
+            <input type="submit" value="Filter" class="btn" />
+
+            @Html.ActionLink("Reset", "Index", null,
+                new { @class = "btn btn-light" })
+        </div>
+    }
+</div>
+
+<p>
+    @Html.ActionLink("Create New Request", "Create",
+        null, new { @class = "btn" })
+</p>
+
+@if (Model.Requests.Count == 0)
+{
+    <p>No service requests found.</p>
+}
+else
+{
+    <table>
+        <tr>
+            <th>Request ID</th>
+            <th>Student Name</th>
+            <th>Department</th>
+            <th>Service Type</th>
+            <th>Description</th>
+            <th>Priority</th>
+            <th>Status</th>
+            <th>Date</th>
+            <th>Actions</th>
+        </tr>
+
+        @foreach (var item in Model.Requests)
+        {
+            <tr>
+                <td>@item.RequestId</td>
+                <td>@item.StudentName</td>
+                <td>@item.Department</td>
+                <td>@item.ServiceType</td>
+                <td>@item.Description</td>
+                <td>@item.Priority</td>
+                <td>@item.Status</td>
+                <td>@item.RequestDate.ToString("dd MMM yyyy HH:mm")</td>
+                <td>
+                    @Html.ActionLink("Details", "Details",
+                        new { id = item.RequestId })
+
+                    @Html.ActionLink("Edit", "Edit",
+                        new { id = item.RequestId })
+
+                    @Html.ActionLink("Update Status", "UpdateStatus",
+                        new { id = item.RequestId })
+
+                    @Html.ActionLink("Delete", "Delete",
+                        new { id = item.RequestId })
+                </td>
+            </tr>
+        }
+    </table>
+}
+
+
+SmartCampusPortal/Views/Shared/_Layout.cshtml
+
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewBag.Title - Smart Campus Service Portal</title>
+
+    <style>
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f3f5f9;
+            color: #222;
+        }
+
+        header {
+            background: #1f3a68;
+            color: white;
+            padding: 16px 24px;
+        }
+
+        header a {
+            color: white;
+            text-decoration: none;
+            margin-right: 18px;
+        }
+
+        main {
+            max-width: 1150px;
+            margin: 25px auto;
+            padding: 0 16px;
+        }
+
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            background: white;
+        }
+
+        th, td {
+            border: 1px solid #d5dbe6;
+            padding: 8px;
+            text-align: left;
+        }
+
+        th {
+            background: #e8eef9;
+        }
+
+        input, select, textarea {
+            padding: 7px;
+            border: 1px solid #b9c3d6;
+            border-radius: 4px;
+            font: inherit;
+        }
+
+        label {
+            display: block;
+            font-weight: bold;
+            margin: 10px 0 4px;
+        }
+
+        .btn {
+            display: inline-block;
+            padding: 7px 14px;
+            margin: 3px;
+            border: 0;
+            border-radius: 4px;
+            background: #1f3a68;
+            color: white;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .btn-danger {
+            background: #b3261e;
+        }
+
+        .btn-light {
+            background: #e3e8f2;
+            color: #1f3a68;
+        }
+
+        .panel {
+            background: white;
+            border: 1px solid #d5dbe6;
+            border-radius: 6px;
+            padding: 16px;
+            margin-bottom: 18px;
+        }
+
+        .cards {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+        }
+
+        .card {
+            flex: 1 1 140px;
+            background: white;
+            border: 1px solid #d5dbe6;
+            border-radius: 6px;
+            padding: 12px;
+        }
+
+        .num {
+            font-size: 26px;
+            font-weight: bold;
+            color: #1f3a68;
+        }
+
+        .filters {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            align-items: end;
+        }
+
+        .filters div {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .alert {
+            background: #e4f5e8;
+            padding: 12px;
+            border: 1px solid #9fd5ac;
+            margin-bottom: 16px;
+        }
+
+        .alert-error {
+            background: #fdeaea;
+            border-color: #e4a3a0;
+        }
+
+        .validation-summary-errors,
+        .field-validation-error {
+            color: #b3261e;
+        }
+
+        footer {
+            text-align: center;
+            padding: 18px;
+            color: #777;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h2>Smart Campus Service Portal</h2>
+
+        @Html.ActionLink("All Requests", "Index", "ServiceRequest")
+        @Html.ActionLink("New Request", "Create", "ServiceRequest")
+    </header>
+
+    <main>
+        @if (TempData["Message"] != null)
+        {
+            <div class="alert">@TempData["Message"]</div>
+        }
+
+        @RenderBody()
+    </main>
+
+    <footer>
+        Smart Campus Service Portal
+    </footer>
+</body>
+</html>
+
+
+SmartCampusPortal/Views/_ViewStart.cshtml
+
+@{
+    Layout = "~/Views/Shared/_Layout.cshtml";
+}
+
+
+SmartCampusPortal/Web.config - connectionStrings section
+
+<connectionStrings>
+    <add name="CampusConnection"
+         connectionString="Data Source=(LocalDB)\MSSQLLocalDB;Initial Catalog=SmartCampusDB;Integrated Security=True"
+         providerName="System.Data.SqlClient" />
+</connectionStrings>
+
+
+SmartCampusPortal/Database/SmartCampusDB.sql
+
+CREATE DATABASE SmartCampusDB;
+GO
+
+USE SmartCampusDB;
+GO
+
+CREATE TABLE ServiceRequests
+(
+    RequestId INT IDENTITY(1,1) PRIMARY KEY,
+    StudentName NVARCHAR(100) NOT NULL,
+    Department NVARCHAR(100) NOT NULL,
+    ServiceType NVARCHAR(50) NOT NULL,
+    Description NVARCHAR(500) NOT NULL,
+    Priority NVARCHAR(20) NOT NULL DEFAULT 'Medium',
+    Status NVARCHAR(20) NOT NULL DEFAULT 'Pending',
+    RequestDate DATETIME NOT NULL DEFAULT GETDATE()
+);
+GO
